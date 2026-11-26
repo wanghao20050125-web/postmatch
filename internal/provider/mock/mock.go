@@ -76,8 +76,11 @@ type Counters struct {
 	Decide     atomic.Int64
 	CostMicros atomic.Int64 // simulated vendor cost in micro-USD
 
+	Publish atomic.Int64 // delivery attempts received by the fake comment service
+
 	mu        sync.Mutex
 	perPostMU map[int64]int64 // understand calls per post
+	published map[string]int  // idempotency key -> deliveries
 }
 
 func (c *Counters) incUnderstand(postID int64) {
@@ -97,6 +100,8 @@ type Snapshot struct {
 	Decide            int64           `json:"decide"`
 	CostUSD           float64         `json:"cost_usd"`
 	UnderstandPerPost map[int64]int64 `json:"understand_per_post"`
+	PublishReceived   int64           `json:"publish_received"`
+	PublishUnique     int64           `json:"publish_unique"`
 }
 
 // Snapshot copies the counters.
@@ -106,16 +111,19 @@ func (c *Counters) Snapshot() Snapshot {
 	for k, v := range c.perPostMU {
 		per[k] = v
 	}
+	unique := int64(len(c.published))
 	c.mu.Unlock()
 	return Snapshot{
 		Moderate: c.Moderate.Load(), Understand: c.Understand.Load(), Decide: c.Decide.Load(),
 		CostUSD: float64(c.CostMicros.Load()) / 1e6, UnderstandPerPost: per,
+		PublishReceived: c.Publish.Load(), PublishUnique: unique,
 	}
 }
 
 // Simulated vendor prices (see docs/CAPACITY_COST.md).
 const (
 	costModerationMicros     = 200 // $0.0002 / call (text+image moderation)
+	costTextModerationMicros = 50  // $0.00005 / call (text-only, e.g. generated comments)
 	costUnderstandPerImgMic  = 1000
 	costUnderstandBaseMicros = 300
 	costLLMPer1kTokensMicros = 600 // blended in/out for a small chat model
@@ -126,6 +134,7 @@ type Suite struct {
 	ModerationChaos *Chaos
 	UnderstandChaos *Chaos
 	DecideChaos     *Chaos
+	PublishChaos    *Chaos
 	Counters        *Counters
 }
 
@@ -133,7 +142,8 @@ type Suite struct {
 func NewSuite(mod, und, dec ChaosConfig) *Suite {
 	return &Suite{
 		ModerationChaos: NewChaos(mod), UnderstandChaos: NewChaos(und),
-		DecideChaos: NewChaos(dec), Counters: &Counters{},
+		DecideChaos: NewChaos(dec), PublishChaos: NewChaos(ChaosConfig{LatencyMin: 5 * time.Millisecond, LatencyMax: 20 * time.Millisecond}),
+		Counters: &Counters{},
 	}
 }
 
@@ -146,6 +156,8 @@ func (s *Suite) ChaosFor(name string) (*Chaos, bool) {
 		return s.UnderstandChaos, true
 	case "decide", "llm":
 		return s.DecideChaos, true
+	case "publish":
+		return s.PublishChaos, true
 	}
 	return nil, false
 }
@@ -158,7 +170,11 @@ func (s *Suite) Moderate(ctx context.Context, p domain.Post) (domain.ModerationR
 	if err := s.ModerationChaos.inject(ctx); err != nil {
 		return domain.ModerationResult{}, fmt.Errorf("moderation: %w", err)
 	}
-	s.Counters.CostMicros.Add(costModerationMicros)
+	if len(p.Images) > 0 {
+		s.Counters.CostMicros.Add(costModerationMicros)
+	} else {
+		s.Counters.CostMicros.Add(costTextModerationMicros)
+	}
 	hay := strings.ToLower(p.Text + " " + strings.Join(p.Images, " "))
 	var labels []string
 	for _, w := range bannedWords {
@@ -189,14 +205,7 @@ func (s *Suite) Understand(ctx context.Context, p domain.Post) (domain.Understan
 	}
 	s.Counters.CostMicros.Add(costUnderstandBaseMicros + int64(len(p.Images))*costUnderstandPerImgMic)
 
-	weights := map[string]float32{}
-	for _, tok := range vector.Tokenize(p.Text) {
-		if slices.Contains(Topics, tok) {
-			weights[tok] += 1.0
-		} else {
-			weights[tok] += 0.15 // non-topic words add a little noise, like real embeddings
-		}
-	}
+	weights := textWeights(p.Text)
 	var visual []string
 	for _, img := range p.Images {
 		for _, tok := range vector.Tokenize(img) {
@@ -225,6 +234,64 @@ func (s *Suite) Understand(ctx context.Context, p domain.Post) (domain.Understan
 	}, nil
 }
 
+// textWeights is the fake "text encoder": topic words dominate, other words
+// add a little noise like real embeddings.
+func textWeights(text string) map[string]float32 {
+	weights := map[string]float32{}
+	for _, tok := range vector.Tokenize(text) {
+		if slices.Contains(Topics, tok) {
+			weights[tok] += 1.0
+		} else {
+			weights[tok] += 0.15
+		}
+	}
+	return weights
+}
+
+// EmbeddingModel identifies the embedding space (personas and posts must share it).
+func (s *Suite) EmbeddingModel() string { return "mock-hash-v1" }
+
+// EmbedTexts embeds free text (used for persona profiles).
+func (s *Suite) EmbedTexts(_ context.Context, texts []string) ([][]float32, error) {
+	out := make([][]float32, len(texts))
+	for i, t := range texts {
+		out[i] = vector.Embed(textWeights(t))
+	}
+	return out, nil
+}
+
+// PublishRequest is a comment delivered to the fake downstream comment service.
+type PublishRequest struct {
+	IdempotencyKey string `json:"idempotency_key"`
+	PostID         int64  `json:"post_id"`
+	PersonaID      int64  `json:"persona_id"`
+	Content        string `json:"content"`
+}
+
+// PublishResult reports whether the delivery was a duplicate.
+type PublishResult struct {
+	Duplicate bool `json:"duplicate"`
+}
+
+// Publish is the fake downstream comment service: it dedupes by idempotency
+// key exactly like a well-behaved real service should.
+func (s *Suite) Publish(ctx context.Context, r PublishRequest) (PublishResult, error) {
+	s.Counters.Publish.Add(1)
+	if err := s.PublishChaos.inject(ctx); err != nil {
+		return PublishResult{}, fmt.Errorf("publish: %w", err)
+	}
+	if r.IdempotencyKey == "" {
+		return PublishResult{}, domain.Permanent(errors.New("missing idempotency key"))
+	}
+	s.Counters.mu.Lock()
+	defer s.Counters.mu.Unlock()
+	if s.Counters.published == nil {
+		s.Counters.published = map[string]int{}
+	}
+	s.Counters.published[r.IdempotencyKey]++
+	return PublishResult{Duplicate: s.Counters.published[r.IdempotencyKey] > 1}, nil
+}
+
 var styleTemplates = map[string]string{
 	"热情": "哇！这条关于%s的分享太棒了，必须给你点个大大的赞！",
 	"毒舌": "%s？行吧，这次勉强算你有点品味。",
@@ -251,7 +318,7 @@ func (s *Suite) Decide(ctx context.Context, in domain.DecideRequest) (domain.Dec
 	p := in.Score + 0.05*float64(min(in.AuthorAffinity, 3))
 	d := domain.Decision{Action: domain.ActionIgnore}
 	switch {
-	case p >= 0.80+jitter:
+	case p >= 0.88+jitter:
 		topic := "这个"
 		if len(in.Tags) > 0 {
 			topic = in.Tags[0]
@@ -266,7 +333,7 @@ func (s *Suite) Decide(ctx context.Context, in domain.DecideRequest) (domain.Dec
 		}
 		d = domain.Decision{Action: domain.ActionComment, Comment: fmt.Sprintf("[%s] %s", in.Persona.Name, c)}
 		tokens += 60
-	case p >= 0.55+jitter:
+	case p >= 0.68+jitter:
 		d.Action = domain.ActionLike
 	}
 	d.Tokens = tokens

@@ -90,6 +90,7 @@ type Deps struct {
 	Metrics    *telemetry.Metrics
 	Log        *slog.Logger
 	OnFanOut   func() // wakes the interaction pool after fan-out
+	OnComment  func() // wakes the outbox publisher
 }
 
 // Pipeline executes jobs.
@@ -102,6 +103,9 @@ type Pipeline struct {
 func New(cfg Config, d Deps) *Pipeline {
 	if d.OnFanOut == nil {
 		d.OnFanOut = func() {}
+	}
+	if d.OnComment == nil {
+		d.OnComment = func() {}
 	}
 	return &Pipeline{Deps: d, cfg: cfg}
 }
@@ -225,7 +229,7 @@ func (p *Pipeline) runPost(ctx context.Context, log *slog.Logger, j *domain.Job)
 }
 
 func (p *Pipeline) moderate(ctx context.Context, j domain.Job, post domain.Post) (terminal bool, err error) {
-	res, err := resilience.Call(ctx, p.ModGuard, func(c context.Context) (domain.ModerationResult, error) {
+	res, err := resilience.CallN(ctx, p.ModGuard, estimatePostTokens(post), func(c context.Context) (domain.ModerationResult, error) {
 		return p.Moderator.Moderate(c, post)
 	})
 	if err != nil {
@@ -244,7 +248,7 @@ func (p *Pipeline) moderate(ctx context.Context, j domain.Job, post domain.Post)
 }
 
 func (p *Pipeline) understand(ctx context.Context, j domain.Job, post domain.Post) error {
-	u, err := resilience.Call(ctx, p.UndGuard, func(c context.Context) (domain.Understanding, error) {
+	u, err := resilience.CallN(ctx, p.UndGuard, estimatePostTokens(post), func(c context.Context) (domain.Understanding, error) {
 		return p.Understand.Understand(c, post)
 	})
 	if err != nil {
@@ -351,7 +355,7 @@ func (p *Pipeline) runInteraction(ctx context.Context, log *slog.Logger, j domai
 		Caption: u.Caption, Tags: u.Tags, Score: in.Score, Memories: mems, AuthorAffinity: aff[persona.ID],
 	}
 
-	d, err := resilience.Call(ctx, p.DecGuard, func(c context.Context) (domain.Decision, error) {
+	d, err := resilience.CallN(ctx, p.DecGuard, estimateDecideTokens(req), func(c context.Context) (domain.Decision, error) {
 		return p.Decider.Decide(c, req)
 	})
 	if err != nil {
@@ -364,6 +368,9 @@ func (p *Pipeline) runInteraction(ctx context.Context, log *slog.Logger, j domai
 		d = degrade(req)
 	}
 	p.Metrics.Tokens.WithLabelValues("llm").Add(float64(d.Tokens))
+	if d.Action == domain.ActionComment {
+		d = p.reviewComment(ctx, log, post, persona, d)
+	}
 	memory := fmt.Sprintf("对用户%d关于[%s]的帖子选择了%s", post.AuthorID, strings.Join(u.Tags, ","), d.Action)
 
 	c, cancel := p.persistCtx(ctx)
@@ -377,7 +384,45 @@ func (p *Pipeline) runInteraction(ctx context.Context, log *slog.Logger, j domai
 	if postDone {
 		p.Metrics.E2ELatency.Observe(time.Since(post.CreatedAt).Seconds())
 	}
+	if d.Action == domain.ActionComment {
+		p.OnComment()
+	}
 	return nil
+}
+
+// reviewComment runs generated text through moderation before it can be
+// published. Fail closed: if moderation is unavailable the persona only likes
+// (the paid LLM call is not retried just to recover the comment).
+func (p *Pipeline) reviewComment(ctx context.Context, log *slog.Logger, post domain.Post, persona domain.Persona, d domain.Decision) domain.Decision {
+	res, err := resilience.Call(ctx, p.ModGuard, func(c context.Context) (domain.ModerationResult, error) {
+		return p.Moderator.Moderate(c, domain.Post{ID: post.ID, AuthorID: persona.OwnerID, Text: d.Comment})
+	})
+	switch {
+	case err != nil:
+		p.Metrics.CommentReview.WithLabelValues("error").Inc()
+		log.Warn("comment review unavailable; downgrading to like", "err", err)
+		return domain.Decision{Action: domain.ActionLike, Tokens: d.Tokens, Degraded: true}
+	case !res.Allowed:
+		p.Metrics.CommentReview.WithLabelValues("blocked").Inc()
+		log.Warn("generated comment blocked by moderation", "labels", res.Labels)
+		return domain.Decision{Action: domain.ActionLike, Tokens: d.Tokens, Degraded: d.Degraded}
+	}
+	p.Metrics.CommentReview.WithLabelValues("allowed").Inc()
+	return d
+}
+
+// estimatePostTokens approximates multimodal input size for TPM quotas.
+func estimatePostTokens(p domain.Post) int {
+	return len(p.Text)/3 + 258*len(p.Images) + 300
+}
+
+// estimateDecideTokens approximates prompt + completion size for TPM quotas.
+func estimateDecideTokens(r domain.DecideRequest) int {
+	n := 400 + (len(r.Persona.Bio)+len(r.PostText)+len(r.Caption))/3
+	for _, m := range r.Memories {
+		n += len(m.Summary) / 3
+	}
+	return n
 }
 
 // degrade is the no-LLM fallback: never fabricates a comment, only likes

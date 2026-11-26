@@ -123,7 +123,7 @@ func serverArgs(addr, db, providers, id string) []string {
 	return []string{
 		"-addr", addr, "-db", db, "-providers", providers, "-worker-id", id,
 		"-lease", "3s", "-reap-interval", "500ms", "-poll", "100ms", "-personas", "2000",
-		"-interaction-workers", "32", "-drain-timeout", "5s",
+		"-interaction-workers", "32", "-drain-timeout", "5s", "-author-rps", "0",
 	}
 }
 
@@ -254,6 +254,29 @@ func TestSIGKILLMidFlightRecovery(t *testing.T) {
 				pid, mock0.UnderstandPerPost[pid], mock1.UnderstandPerPost[pid])
 		}
 	}
+	// 4. Outbox: every comment delivered downstream; at-least-once delivery
+	//    plus receiver-side idempotency => unique deliveries == comments.
+	deadline = time.Now().Add(30 * time.Second)
+	for v.count(t, `SELECT COUNT(*) FROM comments WHERE published_at IS NULL AND publish_failed=0`) != 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("outbox not drained")
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if n := v.count(t, `SELECT COUNT(*) FROM comments WHERE publish_failed=1`); n != 0 {
+		t.Fatalf("%d comments failed delivery", n)
+	}
+	mock2, err := mockClient.Stats(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	comments := v.count(t, `SELECT COUNT(*) FROM comments`)
+	if mock2.PublishUnique != comments {
+		t.Fatalf("downstream unique comments %d != %d", mock2.PublishUnique, comments)
+	}
+	t.Logf("outbox: %d comments delivered, %d delivery attempts received downstream (dupes deduped by Idempotency-Key)",
+		mock2.PublishUnique, mock2.PublishReceived)
+
 	reaped := scrapeMetric(t, baseB+"/metrics", "pm_leases_reaped_total")
 	t.Logf("PASS: 0 lost, 0 duplicate comments, %d checkpointed posts not re-understood, %s leases reaped by worker-B",
 		len(snap), reaped)
@@ -261,7 +284,7 @@ func TestSIGKILLMidFlightRecovery(t *testing.T) {
 		v.count(t, `SELECT COUNT(*) FROM comments`),
 		v.count(t, `SELECT COUNT(*) FROM interactions WHERE action='like'`), mock1.Decide, mock1.Understand)
 
-	// 4. Graceful shutdown of worker-B on SIGTERM.
+	// 5. Graceful shutdown of worker-B on SIGTERM.
 	stopAt := time.Now()
 	if err := b.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)

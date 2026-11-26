@@ -28,7 +28,14 @@ type Store interface {
 	GetUnderstanding(ctx context.Context, postID int64) (domain.Understanding, error)
 	ListInteractions(ctx context.Context, postID int64) ([]domain.Interaction, error)
 	Stats(ctx context.Context) (store.Stats, error)
+	Outbox(ctx context.Context) (store.OutboxStats, error)
+	GetPersona(ctx context.Context, id int64) (domain.Persona, error)
 	Ping(ctx context.Context) error
+}
+
+// PersonaService embeds + persists + indexes a persona (implemented in app).
+type PersonaService interface {
+	UpsertPersona(ctx context.Context, p domain.Persona) (domain.Persona, error)
 }
 
 // Server holds handler dependencies.
@@ -42,24 +49,38 @@ type Server struct {
 	Mock       *mock.Suite // non-nil when running embedded mocks
 	Providers  func(ctx context.Context) (any, error)
 	Breakers   func() map[string]string
+	Personas   PersonaService
+
+	// APIToken, if set, is required as "Authorization: Bearer" on /v1/*.
+	APIToken string
+	// AdminToken, if set, guards /admin/* and /debug/pprof/*. If empty those
+	// routes are only reachable from loopback (safe default for local runs).
+	AdminToken string
+	// AuthorLimit throttles ingestion per author_id (nil = off).
+	AuthorLimit *KeyedLimiter
 }
 
 // Handler builds the HTTP mux.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("POST /v1/posts", s.createPost)
-	mux.HandleFunc("GET /v1/posts/{id}", s.getPost)
-	mux.HandleFunc("GET /v1/stats", s.stats)
+	api, admin := s.requireAPI, s.requireAdmin
+	mux.Handle("POST /v1/posts", api(s.createPost))
+	mux.Handle("GET /v1/posts/{id}", api(s.getPost))
+	mux.Handle("GET /v1/stats", api(s.stats))
+	mux.Handle("GET /v1/personas/{id}", api(s.getPersona))
+	mux.Handle("PUT /v1/personas/{id}", admin(s.putPersona))
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("GET /readyz", s.ready)
+	// /metrics stays open for in-cluster Prometheus scraping; restrict at the
+	// network layer (NetworkPolicy / not exposed via ingress).
 	mux.Handle("GET /metrics", promhttp.HandlerFor(s.Metrics.Registry, promhttp.HandlerOpts{}))
-	mux.HandleFunc("/debug/pprof/", pprof.Index)
-	mux.HandleFunc("/debug/pprof/cmdline", pprof.Cmdline)
-	mux.HandleFunc("/debug/pprof/profile", pprof.Profile)
-	mux.HandleFunc("/debug/pprof/symbol", pprof.Symbol)
-	mux.HandleFunc("/debug/pprof/trace", pprof.Trace)
+	mux.Handle("/debug/pprof/", admin(pprof.Index))
+	mux.Handle("/debug/pprof/cmdline", admin(pprof.Cmdline))
+	mux.Handle("/debug/pprof/profile", admin(pprof.Profile))
+	mux.Handle("/debug/pprof/symbol", admin(pprof.Symbol))
+	mux.Handle("/debug/pprof/trace", admin(pprof.Trace))
 	if s.Mock != nil {
-		mux.HandleFunc("/admin/chaos/{provider}", httpapi.ChaosHandler(s.Mock))
+		mux.Handle("/admin/chaos/{provider}", admin(httpapi.ChaosHandler(s.Mock)))
 	}
 	return mux
 }
@@ -98,6 +119,12 @@ func (s *Server) createPost(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.IdempotencyKey == "" {
 		req.IdempotencyKey = r.Header.Get("Idempotency-Key")
+	}
+	if s.AuthorLimit != nil && req.AuthorID > 0 && !s.AuthorLimit.Allow(req.AuthorID) {
+		s.Metrics.IngestTotal.WithLabelValues("author_throttled").Inc()
+		w.Header().Set("Retry-After", "1")
+		writeErr(w, http.StatusTooManyRequests, "author rate limit exceeded")
+		return
 	}
 	switch {
 	case req.IdempotencyKey == "":
@@ -171,6 +198,9 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out := map[string]any{"store": st, "backlog": s.Backlog()}
+	if ob, err := s.Store.Outbox(r.Context()); err == nil {
+		out["outbox"] = ob
+	}
 	if s.Breakers != nil {
 		out["breakers"] = s.Breakers()
 	}
@@ -180,6 +210,65 @@ func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+type personaReq struct {
+	OwnerID   int64    `json:"owner_id"`
+	Name      string   `json:"name"`
+	Bio       string   `json:"bio"`
+	Interests []string `json:"interests"`
+	Style     string   `json:"style"`
+}
+
+func (s *Server) getPersona(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad id")
+		return
+	}
+	p, err := s.Store.GetPersona(r.Context(), id)
+	if errors.Is(err, domain.ErrNotFound) {
+		writeErr(w, http.StatusNotFound, "not found")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) putPersona(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "bad id")
+		return
+	}
+	var req personaReq
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid json: "+err.Error())
+		return
+	}
+	switch {
+	case req.OwnerID <= 0:
+		writeErr(w, http.StatusBadRequest, "owner_id must be > 0")
+		return
+	case req.Name == "" || len(req.Interests) == 0:
+		writeErr(w, http.StatusBadRequest, "name and interests required")
+		return
+	case len(req.Bio) > 2000 || len(req.Interests) > 20:
+		writeErr(w, http.StatusBadRequest, "persona too large")
+		return
+	}
+	p, err := s.Personas.UpsertPersona(r.Context(), domain.Persona{
+		ID: id, OwnerID: req.OwnerID, Name: req.Name, Bio: req.Bio, Interests: req.Interests, Style: req.Style,
+	})
+	if err != nil {
+		s.Log.Error("upsert persona", "persona_id", id, "err", err)
+		writeErr(w, http.StatusServiceUnavailable, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
 }
 
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) {

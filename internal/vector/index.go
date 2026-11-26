@@ -20,6 +20,7 @@ type shard struct {
 	ids    []int64
 	owners []int64
 	vecs   []float32 // flat, len = len(ids)*Dim, for cache locality
+	pos    map[int64]int
 }
 
 // Index is an in-memory brute-force cosine index split into shards that are
@@ -39,19 +40,45 @@ func NewIndex(n int) *Index {
 	}
 	idx := &Index{shards: make([]*shard, n)}
 	for i := range idx.shards {
-		idx.shards[i] = &shard{}
+		idx.shards[i] = &shard{pos: map[int64]int{}}
 	}
 	return idx
 }
 
-// Add inserts a unit vector. vec must have length Dim.
+// Add inserts or replaces (upsert) a unit vector. vec must have length Dim.
 func (x *Index) Add(id, owner int64, vec []float32) {
 	s := x.shards[uint64(id)%uint64(len(x.shards))]
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if i, ok := s.pos[id]; ok {
+		s.owners[i] = owner
+		copy(s.vecs[i*Dim:(i+1)*Dim], vec[:Dim])
+		return
+	}
+	s.pos[id] = len(s.ids)
 	s.ids = append(s.ids, id)
 	s.owners = append(s.owners, owner)
 	s.vecs = append(s.vecs, vec[:Dim]...)
-	s.mu.Unlock()
+}
+
+// Remove deletes a vector (swap-with-last, O(1)). Returns false if absent.
+func (x *Index) Remove(id int64) bool {
+	s := x.shards[uint64(id)%uint64(len(x.shards))]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	i, ok := s.pos[id]
+	if !ok {
+		return false
+	}
+	last := len(s.ids) - 1
+	if i != last {
+		s.ids[i], s.owners[i] = s.ids[last], s.owners[last]
+		copy(s.vecs[i*Dim:(i+1)*Dim], s.vecs[last*Dim:(last+1)*Dim])
+		s.pos[s.ids[i]] = i
+	}
+	s.ids, s.owners, s.vecs = s.ids[:last], s.owners[:last], s.vecs[:last*Dim]
+	delete(s.pos, id)
+	return true
 }
 
 // Len returns the number of vectors.

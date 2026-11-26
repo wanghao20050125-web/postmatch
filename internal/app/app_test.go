@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -21,6 +22,7 @@ import (
 	"github.com/wanghao20050125-web/postmatch/internal/provider/mock"
 	"github.com/wanghao20050125-web/postmatch/internal/seed"
 	"github.com/wanghao20050125-web/postmatch/internal/store"
+	"github.com/wanghao20050125-web/postmatch/internal/vector"
 )
 
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }
@@ -30,6 +32,7 @@ func testConfig(t *testing.T) Config {
 	cfg.Addr = "127.0.0.1:0"
 	cfg.DBPath = filepath.Join(t.TempDir(), "it.db")
 	cfg.SeedPersonas = 500
+	cfg.AuthorRPS = 0 // tests deliberately hammer one author with duplicates
 	cfg.Lease, cfg.Poll, cfg.ReapInterval, cfg.DrainTimeout = 2*time.Second, 50*time.Millisecond, 200*time.Millisecond, 3*time.Second
 	cfg.Breaker.OpenTimeout = 300 * time.Millisecond
 	cfg.Pipeline.BackoffBase, cfg.Pipeline.BackoffMax, cfg.Pipeline.OpenRetryDelay = 10*time.Millisecond, 200*time.Millisecond, 100*time.Millisecond
@@ -151,6 +154,104 @@ func TestEndToEndIdempotentConvergence(t *testing.T) {
 	}
 	if st.Jobs["post"]["ready"]+st.Jobs["post"]["leased"] != 0 {
 		t.Fatalf("post jobs left: %+v", st.Jobs)
+	}
+
+	// Outbox: every comment reaches the downstream service exactly once
+	// (after receiver-side dedupe), and the outbox fully drains.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		ob, err := h.app.Store.Outbox(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ob.Pending == 0 {
+			if ob.Failed != 0 || ob.Published != st.Comments {
+				t.Fatalf("outbox %+v, comments %d", ob, st.Comments)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("outbox not drained: %+v", ob)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	snap := h.app.Mock.Counters.Snapshot()
+	if snap.PublishUnique != st.Comments {
+		t.Fatalf("downstream received %d unique comments, want %d", snap.PublishUnique, st.Comments)
+	}
+}
+
+func TestPersonaUpsertAPIUpdatesIndex(t *testing.T) {
+	t.Parallel()
+	h := start(t, testConfig(t))
+	// A brand-new persona that only likes "baking".
+	body := `{"owner_id": 99999, "name": "烘焙达人", "bio": "每天都在 baking", "interests": ["baking"], "style": "热情"}`
+	req := httptest.NewRequest(http.MethodPut, "/v1/personas/77777", strings.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:5555" // admin routes are loopback-only without a token
+	rec := httptest.NewRecorder()
+	h.app.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upsert status %d: %s", rec.Code, rec.Body)
+	}
+	q, _ := h.app.Mock.EmbedTexts(context.Background(), []string{"baking"}) // mock never errors
+	hits, err := h.app.index.Search(context.Background(), q[0], 3, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, hit := range hits {
+		found = found || hit.ID == 77777
+	}
+	if !found {
+		t.Fatalf("upserted persona not retrievable: %v", hits)
+	}
+
+	// Remote callers are rejected when no admin token is configured.
+	req = httptest.NewRequest(http.MethodPut, "/v1/personas/77777", strings.NewReader(body))
+	rec = httptest.NewRecorder()
+	h.app.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("remote admin call must be forbidden, got %d", rec.Code)
+	}
+}
+
+func TestEmbeddingModelChangeReembeds(t *testing.T) {
+	t.Parallel()
+	cfg := testConfig(t)
+	h1 := start(t, cfg)
+	h1.stop()
+
+	// Simulate personas embedded by a different model: corrupt vectors + meta.
+	st, err := store.Open(context.Background(), cfg.DBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.GetPersona(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Embedding = make([]float32, len(p.Embedding))
+	if err := st.UpsertPersonas(context.Background(), []domain.Persona{p}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetMeta(context.Background(), "embedding_model", "old-model@768"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	h2 := start(t, cfg)
+	got, err := h2.app.Store.GetPersona(context.Background(), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := h2.app.Mock.EmbedTexts(context.Background(), []string{got.ProfileText()}) // mock never errors
+	if vector.Dot(got.Embedding, want[0]) < 0.999 {
+		t.Fatal("persona was not re-embedded after model change")
+	}
+	if m, _ := h2.app.Store.GetMeta(context.Background(), "embedding_model"); m != h2.app.Mock.EmbeddingModel() { // error surfaced by mismatch
+		t.Fatalf("meta not updated: %q", m)
 	}
 }
 

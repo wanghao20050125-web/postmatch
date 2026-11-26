@@ -8,10 +8,11 @@ import (
 
 	"github.com/wanghao20050125-web/postmatch/internal/domain"
 	"github.com/wanghao20050125-web/postmatch/internal/provider/mock"
-	"github.com/wanghao20050125-web/postmatch/internal/vector"
 )
 
 // Personas generates n personas; persona i belongs to user i (1-based).
+// Embeddings are left empty: the app embeds ProfileText with the configured
+// embedding model so personas and posts always share one vector space.
 func Personas(n int, seed uint64) []domain.Persona {
 	r := rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15))
 	out := make([]domain.Persona, n)
@@ -19,10 +20,8 @@ func Personas(n int, seed uint64) []domain.Persona {
 		k := 2 + r.IntN(3)
 		perm := r.Perm(len(mock.Topics))[:k]
 		interests := make([]string, k)
-		w := map[string]float32{}
 		for j, idx := range perm {
 			interests[j] = mock.Topics[idx]
-			w[interests[j]] = 1
 		}
 		style := mock.Styles[r.IntN(len(mock.Styles))]
 		out[i] = domain.Persona{
@@ -30,7 +29,6 @@ func Personas(n int, seed uint64) []domain.Persona {
 			Name:      fmt.Sprintf("分身%d", i+1),
 			Bio:       fmt.Sprintf("一个%s风格的AI分身，喜欢%s", style, strings.Join(interests, "、")),
 			Interests: interests, Style: style,
-			Embedding: vector.Embed(w),
 		}
 	}
 	return out

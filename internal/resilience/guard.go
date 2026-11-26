@@ -20,11 +20,14 @@ import (
 //
 // All fields are optional; a nil field disables that layer.
 type Guard struct {
-	Name     string
-	Limiter  *rate.Limiter
-	Bulkhead *semaphore.Weighted
-	Breaker  *Breaker
-	Timeout  time.Duration
+	Name    string
+	Limiter *rate.Limiter
+	// TokenLimiter models a tokens-per-minute (TPM) vendor quota; each call
+	// reserves its estimated token count (see CallN).
+	TokenLimiter *rate.Limiter
+	Bulkhead     *semaphore.Weighted
+	Breaker      *Breaker
+	Timeout      time.Duration
 	// Observe is called after every attempted call (not for fast-fails).
 	Observe func(name string, d time.Duration, err error)
 }
@@ -32,6 +35,11 @@ type Guard struct {
 // Call runs fn under the guard. It is a function rather than a method because
 // Go methods cannot have type parameters.
 func Call[T any](ctx context.Context, g *Guard, fn func(ctx context.Context) (T, error)) (T, error) {
+	return CallN(ctx, g, 0, fn)
+}
+
+// CallN is Call with an estimated token cost charged against TokenLimiter.
+func CallN[T any](ctx context.Context, g *Guard, tokens int, fn func(ctx context.Context) (T, error)) (T, error) {
 	var zero T
 	if g.Breaker != nil && g.Breaker.State() == StateOpen {
 		return zero, fmt.Errorf("guard %s: %w", g.Name, domain.ErrCircuitOpen)
@@ -45,6 +53,14 @@ func Call[T any](ctx context.Context, g *Guard, fn func(ctx context.Context) (T,
 	if g.Limiter != nil {
 		if err := g.Limiter.Wait(ctx); err != nil {
 			return zero, domain.Retryable(fmt.Errorf("guard %s rate limit: %w", g.Name, err))
+		}
+	}
+	if g.TokenLimiter != nil && tokens > 0 {
+		// A single request larger than the bucket would never be admitted;
+		// clamp so oversized prompts still pass (at the full-bucket rate).
+		n := min(tokens, g.TokenLimiter.Burst())
+		if err := g.TokenLimiter.WaitN(ctx, n); err != nil {
+			return zero, domain.Retryable(fmt.Errorf("guard %s token quota: %w", g.Name, err))
 		}
 	}
 	report := func(bool) {}

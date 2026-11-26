@@ -158,12 +158,17 @@ func (s *Store) CountPersonas(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// InsertPersonas bulk-inserts personas in one transaction.
-func (s *Store) InsertPersonas(ctx context.Context, ps []domain.Persona) error {
+// UpsertPersonas bulk-inserts or updates personas in one transaction and
+// bumps updated_at so peer instances pick the change up on index refresh.
+func (s *Store) UpsertPersonas(ctx context.Context, ps []domain.Persona) error {
+	now := ms(s.now())
 	return s.withTx(ctx, func(tx *sql.Tx) error {
 		stmt, err := tx.PrepareContext(ctx, `
-			INSERT INTO personas(id, owner_id, name, bio, interests, style, embedding)
-			VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING`)
+			INSERT INTO personas(id, owner_id, name, bio, interests, style, embedding, updated_at)
+			VALUES(?,?,?,?,?,?,?,?)
+			ON CONFLICT(id) DO UPDATE SET owner_id=excluded.owner_id, name=excluded.name, bio=excluded.bio,
+				interests=excluded.interests, style=excluded.style, embedding=excluded.embedding,
+				updated_at=excluded.updated_at`)
 		if err != nil {
 			return err
 		}
@@ -173,7 +178,7 @@ func (s *Store) InsertPersonas(ctx context.Context, ps []domain.Persona) error {
 			if err != nil {
 				return err
 			}
-			if _, err := stmt.ExecContext(ctx, p.ID, p.OwnerID, p.Name, p.Bio, string(interests), p.Style, encodeVec(p.Embedding)); err != nil {
+			if _, err := stmt.ExecContext(ctx, p.ID, p.OwnerID, p.Name, p.Bio, string(interests), p.Style, encodeVec(p.Embedding), now); err != nil {
 				return fmt.Errorf("insert persona %d: %w", p.ID, err)
 			}
 		}

@@ -27,6 +27,19 @@ flowchart LR
 - 发布：滚动发布天然安全——旧 Pod 收到 SIGTERM 停止认领、在途任务完成或释放租约，新 Pod 接手。
 - 接入 API 与 worker 可以拆成两个 Deployment（同一二进制，加开关），独立扩缩容。
 
+### 配置与密钥
+
+- 所有参数均可通过 `PM_<参数名>` 环境变量设置（命令行优先），密钥（`PM_LLM_API_KEY`、`PM_API_TOKEN`、`PM_ADMIN_TOKEN`、`PM_PUBLISH_TOKEN`）应来自 K8s Secret / 密钥管理服务，不要写在命令行里。
+- 示例：[.env.example](../.env.example)。
+
+### 上线安全清单
+
+- [ ] 设置 `PM_API_TOKEN`（或在网关做鉴权）
+- [ ] 设置 `PM_ADMIN_TOKEN`；混沌注入接口只在 mock 模式存在，真实模型模式下不会注册
+- [ ] `/metrics` 只在集群内暴露
+- [ ] `PM_AUTHOR_RPS` 按产品策略设置
+- [ ] `PM_LLM_RPS` / `PM_LLM_TPM` = 厂商配额 ÷ 实例数
+
 ### 关键配置
 
 | 参数 | 默认 | 调优依据 |
@@ -67,6 +80,9 @@ flowchart LR
 | **上游重试风暴** | 唯一键去重，返回 200 duplicate | 无 |
 | **流量洪峰** | 积压超过阈值返回 429 + Retry-After；worker 按槽位认领，不会过载 | 扩容 worker / 申请更高配额 |
 | **毒任务** | 每次崩溃回收都 attempts+1，最终进 DLQ，不会无限循环 | `SELECT * FROM jobs WHERE state='dead'` 排查；修复后 `UPDATE jobs SET state='ready', attempts=0 WHERE ...` 重放 |
+| **下游评论服务故障** | outbox 指数退避重试（1s→5min，最多 10 次），熔断期间不消耗次数；评论已落库不会丢 | 看 `pm_publish_total{result}` 与 `/v1/stats` 的 `outbox.pending`；恢复后自动补发；`publish_failed=1` 的可重置 `UPDATE comments SET publish_failed=0, publish_attempts=0 WHERE publish_failed=1` |
+| **生成评论被审核拦截** | 自动改为点赞，`pm_comment_review_total{result="blocked"}` 计数 | 比例异常升高时检查 prompt / 模型版本 |
+| **更换 embedding 模型** | 启动时自动重算全部分身向量（耗时与费用 ∝ 分身数） | 先在单实例上完成重算再滚动发布，避免新旧向量混用 |
 | **DB 故障** | 接入返回 503；worker 认领失败记录日志并退避；回写失败则租约过期后重做（幂等） | 主从切换；SQLite 单机场景从备份恢复 |
 
 ## 4. 数据修复 / 重放

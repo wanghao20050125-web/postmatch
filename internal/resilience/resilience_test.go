@@ -10,6 +10,7 @@ import (
 
 	"go.uber.org/goleak"
 	"golang.org/x/sync/semaphore"
+	"golang.org/x/time/rate"
 
 	"github.com/wanghao20050125-web/postmatch/internal/domain"
 )
@@ -193,6 +194,26 @@ func TestGuardPermanentDoesNotTrip(t *testing.T) {
 	}
 	if b.State() != StateClosed {
 		t.Fatal("permanent errors must not open the breaker")
+	}
+}
+
+func TestGuardTokenQuota(t *testing.T) {
+	t.Parallel()
+	// 1000 tokens/s, burst 1000: the 2nd 1000-token call must wait ~1s, which
+	// exceeds the 200ms ctx deadline -> fast retryable rejection.
+	g := &Guard{Name: "tpm", TokenLimiter: rate.NewLimiter(1000, 1000)}
+	ok := func(context.Context) (int, error) { return 1, nil }
+	if _, err := CallN(context.Background(), g, 1000, ok); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, err := CallN(ctx, g, 1000, ok); !domain.IsRetryable(err) || err == nil {
+		t.Fatalf("want retryable quota error, got %v", err)
+	}
+	// Oversized request is clamped to burst instead of failing forever.
+	if _, err := CallN(context.Background(), &Guard{Name: "big", TokenLimiter: rate.NewLimiter(1e6, 10)}, 50, ok); err != nil {
+		t.Fatalf("oversized request must be clamped: %v", err)
 	}
 }
 

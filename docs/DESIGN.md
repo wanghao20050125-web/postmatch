@@ -135,6 +135,22 @@ LLM 熔断打开、或最后一次尝试仍失败时，分身决策降级为规�
 
 `signal.NotifyContext(SIGINT, SIGTERM)` → 停止 HTTP 接入与认领 → 在 `DrainTimeout` 内等待在途任务完成 → 超时则取消 jobCtx，在途任务通过 `Release` **立即把租约还回队列**（其他实例无需等租约过期）→ 关闭 DB。DB 回写使用 `context.WithoutCancel + 超时`，已经付费拿到的模型结果不会因停机丢弃。
 
+### 4.8 评论外发：二次审核 + Transactional Outbox
+
+- LLM 生成的评论先过一次**文本审核**（复用审核 Guard）；被拦截则改为点赞，审核服务不可用则 **fail closed**（只点赞，不重调付费的 LLM）。
+- 评论与互动结果在同一事务写入 `comments` 表（即 outbox），独立的 Publisher 按租约批量认领未投递评论，POST 到下游并带 `Idempotency-Key: comment-<post_id>-<persona_id>`；2xx/409 视为成功，429/5xx 指数退避重试，4xx 或超过 10 次标记失败。
+- 语义是**至少一次投递 + 下游幂等 = 恰好一次生效**。真实进程 SIGKILL 测试断言：下游按幂等键去重后的评论数 == 本地评论数。
+
+### 4.9 分身数据与向量空间一致性
+
+- 分身通过 `PUT /v1/personas/{id}` 新增/修改：用当前 embedding 模型向量化画像文本 → upsert 入库（`updated_at` 递增）→ 更新本机索引；其他实例每 10s 按 `updated_at` 水位增量拉取。
+- 帖子与分身必须在**同一个向量空间**。`meta.embedding_model` 记录分身向量所用模型；启动时发现模型变化会自动重算全部分身向量（`TestEmbeddingModelChangeReembeds`）。
+
+### 4.10 接入安全
+
+- `/v1/*` 可选 Bearer token；管理接口（混沌注入、pprof、分身写入）设置 token 时校验 token，未设置时**只允许 loopback**——默认安全，本地演示不受影响。
+- 按作者的令牌桶限流（内存有上限，空闲 key 淘汰），叠加全局积压 429，防止单用户刷帖放大 LLM 成本。
+
 ## 5. 匹配设计
 
 1. **理解**：多模态模型输出 caption、tags、128 维 embedding（mock 用特征哈希模拟：共享主题 → 余弦相似度高；图片 URL 中的主题模拟视觉识别，权重更高）。
@@ -175,6 +191,10 @@ LLM 熔断打开、或最后一次尝试仍失败时，分身决策降级为规�
 | **真实进程 SIGKILL**：0 丢失、0 重复、已理解帖子不再调用理解模型、SIGTERM 干净退出 | `test/chaos/TestSIGKILLMidFlightRecovery` |
 | 熔断器全状态转换、过期回报隔离、并发安全 | `internal/resilience` |
 | 无 goroutine 泄漏 | `goleak.VerifyTestMain` |
+| 评论外发：至少一次 + 下游去重后恰好一次；outbox 租约、退避、失败标记 | `TestOutboxClaimRetryPublish`、`TestEndToEndIdempotentConvergence`、SIGKILL 测试 |
+| 分身新增立即可召回；embedding 模型变化自动重算 | `TestPersonaUpsertAPIUpdatesIndex`、`TestEmbeddingModelChangeReembeds` |
+| 管理接口默认仅本机；token 常量时间比较；按作者限流内存有界 | `internal/api` |
+| 真实模型协议：图片传递、JSON 解析、缺字段不放行、维度校验、HTTP 错误分类 | `internal/provider/openai` |
 
 ## 9. 扩展路径
 

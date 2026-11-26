@@ -26,9 +26,35 @@ make docker       # docker compose：mockdeps + server + prometheus
 |---|---|---|
 | POST | `/v1/posts` | `{"idempotency_key","author_id","text","images":[...]}` → 202 新建 / 200 `duplicate:true` / 429 背压 |
 | GET | `/v1/posts/{id}` | 帖子状态、理解结果、每个分身的决策与评论 |
-| GET | `/v1/stats` | 各状态计数、E2E 延迟分位、熔断器状态、外部调用次数与模拟成本 |
-| PUT | `/admin/chaos/{moderation\|understand\|decide}` | 热切换故障注入：`{"error_rate":0.5,"timeout_rate":0,"latency_min_ms":200,"latency_max_ms":600}` |
-| GET | `/metrics`、`/debug/pprof/`、`/healthz`、`/readyz` | 可观测性 |
+| GET | `/v1/stats` | 各状态计数、E2E 延迟分位、熔断器状态、评论外发（outbox）状态、外部调用次数与成本 |
+| GET / PUT | `/v1/personas/{id}` | 查询 / 新增或修改分身（PUT 需管理权限）：自动向量化、写库、更新索引，其他实例 10s 内同步 |
+| PUT | `/admin/chaos/{moderation\|understand\|decide\|publish}` | 热切换故障注入（仅内嵌 mock）：`{"error_rate":0.5,"timeout_rate":0,"latency_min_ms":200,"latency_max_ms":600}` |
+| GET | `/metrics`、`/debug/pprof/`、`/healthz`、`/readyz` | 可观测性（pprof 需管理权限） |
+
+鉴权：设置 `PM_API_TOKEN` 后 `/v1/*` 需要 `Authorization: Bearer <token>`；`/admin/*`、`/debug/pprof/*`、分身写接口在设置 `PM_ADMIN_TOKEN` 时需要该 token，**未设置时只允许本机（loopback）访问**。接入默认按作者限流 1 帖/秒（突发 5）。
+
+## 配置与接入真实模型
+
+所有命令行参数都可以用环境变量 `PM_<参数名>` 配置（`-llm-api-key` → `PM_LLM_API_KEY`），命令行优先。完整示例见 [.env.example](.env.example)。
+
+接入任意 **OpenAI 兼容接口**（OpenAI、Azure、豆包/方舟、DeepSeek、通义、vLLM 等）只需：
+
+```bash
+export PM_LLM_BASE_URL=https://api.openai.com/v1
+export PM_LLM_API_KEY=sk-...
+export PM_LLM_CHAT_MODEL=gpt-4o-mini          # 分身决策
+export PM_LLM_VISION_MODEL=gpt-4o-mini        # 审核 + 多模态理解（需支持图片）
+export PM_LLM_EMBED_MODEL=text-embedding-3-small   # 需支持 dimensions=128
+export PM_LLM_RPS=50 PM_LLM_TPM=1000000       # 按厂商配额设置
+bin/server -personas 1000
+```
+
+- 审核与理解用视觉模型 + JSON 输出实现，不依赖厂商专用审核接口；模型漏字段、输出非 JSON 都按可重试处理，绝不默认放行。
+- **切换 embedding 模型时自动重算全部分身向量**（不同模型的向量不可比较），模型名记录在 `meta` 表。
+- 生成的评论在外发前会**二次审核**；审核不可用时降级为只点赞（fail closed）。
+- 评论通过 **outbox** 投递到 `PM_PUBLISH_URL`（POST JSON，带 `Idempotency-Key: comment-<post>-<persona>`），至少一次投递、指数退避重试，下游按幂等键去重。
+
+> 注意：真实模型接入已用模拟的 OpenAI 服务做了单测（请求格式、图片、错误分类、维度校验），**但还没有对真实厂商跑过端到端**，首次接入请先小流量验证 prompt 效果与 JSON 稳定性。
 
 现场演示熔断与降级：
 ```bash
@@ -61,7 +87,8 @@ internal/worker   有界 worker pool、租约心跳、Reaper
 internal/resilience 熔断器、Full Jitter 退避、Guard（限流+舱壁+熔断+超时）
 internal/store    SQLite WAL 持久化，fenced 回写
 internal/vector   特征哈希 embedding + 分片 top-K 余弦检索
-internal/provider mock 实现与 HTTP client/server
+internal/provider mock 实现、HTTP client/server、OpenAI 兼容真实模型实现
+internal/publish  评论 outbox 外发（webhook + 幂等键 + 重试）
 test/chaos        真实进程 SIGKILL 崩溃恢复测试
 ```
 
@@ -75,24 +102,28 @@ test/chaos        真实进程 SIGKILL 崩溃恢复测试
 - [x] 可观测：slog JSON、Prometheus 指标 + 告警规则、pprof
 - [x] 测试：单测 / 集成 / race / goleak / 真实进程 SIGKILL 混沌测试，全部通过
 - [x] 压测、pprof 驱动优化（benchstat 量化 -23.7%）、容量与成本模型
-- [x] Dockerfile / docker compose / Prometheus 配置
+- [x] Dockerfile / docker compose / Prometheus 配置；GitHub Actions CI（gofmt、vet、race、SIGKILL 混沌测试、Docker 镜像构建 + 容器冒烟）
+- [x] 真实模型接入：OpenAI 兼容协议（视觉审核、多模态理解、embedding、分身决策），模型切换自动重算向量
+- [x] 安全：API token、管理接口 token / 仅本机、按作者限流；配置全部支持环境变量
+- [x] 评论二次审核 + outbox 外发（幂等键、重试、失败标记）
+- [x] 分身管理接口 + 多实例索引增量同步；已完成任务按保留期自动清理；按 token 限流（TPM）
 
 ## 已知问题
 
-1. **SQLite 单写者**：单节点写入上限约数千 TPS（每帖约 14 次写事务），且多实例只能共享同一台机器的文件。生产需换 Postgres（SQL 基本兼容，认领需加 `FOR UPDATE SKIP LOCKED`），目前未实现 Postgres 适配器。
-2. **外部依赖为 mock**：embedding 用特征哈希模拟，语义能力仅限主题词重合；接真实模型需实现 `pipeline.Moderator/Understander/Decider` 三个接口。
-3. **副作用落在本地表**：评论写入 `comments` 表；若改为调用外部发布接口，需要把 `(post_id, persona_id)` 作为下游幂等键（或 outbox 模式）。
-4. **限流为单实例**：`rate.Limiter` 按实例模拟配额，多实例需分布式令牌桶。
-5. **降级结果不自动补偿**：`degraded=1` 的互动目前不会在 LLM 恢复后重新生成评论。
-6. 向量索引在启动时全量加载，分身新增需重启或增加增量写入 API。
+1. **SQLite 单写者**：单节点约 1900 写事务/秒（≈137 帖/秒）封顶，多实例只能共享同一台机器上的文件。生产需换 Postgres（SQL 基本兼容，认领需加 `FOR UPDATE SKIP LOCKED`）——**尚未实现**，因为当前环境无法验证。
+2. **真实模型未经厂商端到端验证**：协议层有单测，prompt 效果、JSON 稳定性、真实延迟/成本需小流量验证。embedding 维度固定 128，需要模型支持 `dimensions` 参数。
+3. **限流为单实例**：请求/token 配额按实例计算，多实例需按实例数切分或改分布式令牌桶。
+4. **降级结果不自动补偿**：`degraded=1` 的互动不会在 LLM 恢复后补生成评论。
+5. 分身目前只支持新增/修改，不支持删除（会影响历史互动引用，需软删除设计）。
+6. `/metrics` 不鉴权（便于集群内 Prometheus 抓取），需在网络层限制访问。
 
 ## 后续计划
 
-1. Postgres 存储实现 + 多实例部署压测；心跳批量化。
-2. 接入真实模型网关（OpenAI 兼容协议），按 token 统计真实成本；Token 级限流（TPM）。
-3. 语义去重缓存（相似帖子复用理解结果）、小模型粗筛 + 大模型精排，降低成本。
-4. 降级互动的异步补偿；分身动态记忆的向量召回（而非仅作者亲密度）。
-5. OpenTelemetry 分布式追踪；Grafana 仪表盘。
+1. Postgres 存储实现 + 多实例部署压测；心跳批量化、组提交。
+2. 小流量接入真实厂商，校准 prompt、成本模型与超时参数。
+3. 语义去重缓存、小模型粗筛 + 大模型精排、prompt 前缀缓存，降低成本。
+4. 降级互动的异步补偿；分身动态记忆的向量召回；分身软删除。
+5. OpenTelemetry 分布式追踪；Grafana 仪表盘；分布式限流。
 
 ## 注意
 

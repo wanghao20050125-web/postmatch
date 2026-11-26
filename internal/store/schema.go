@@ -31,8 +31,9 @@ CREATE TABLE IF NOT EXISTS personas (
 	name      TEXT    NOT NULL,
 	bio       TEXT    NOT NULL,
 	interests TEXT    NOT NULL,
-	style     TEXT    NOT NULL,
-	embedding BLOB    NOT NULL
+	style      TEXT    NOT NULL,
+	embedding  BLOB    NOT NULL,
+	updated_at INTEGER NOT NULL DEFAULT 0
 );
 
 -- One fan-out unit per (post, persona): the unique key is the idempotency
@@ -60,6 +61,13 @@ CREATE TABLE IF NOT EXISTS comments (
 	persona_id INTEGER NOT NULL,
 	content    TEXT    NOT NULL,
 	created_at INTEGER NOT NULL,
+	-- transactional outbox: delivery to the downstream comment service
+	published_at        INTEGER,
+	publish_attempts    INTEGER NOT NULL DEFAULT 0,
+	next_publish_at     INTEGER NOT NULL DEFAULT 0,
+	publish_lease_until INTEGER NOT NULL DEFAULT 0,
+	publish_failed      INTEGER NOT NULL DEFAULT 0,
+	publish_error       TEXT,
 	UNIQUE(post_id, persona_id)
 );
 
@@ -74,6 +82,11 @@ CREATE TABLE IF NOT EXISTS persona_memories (
 );
 CREATE INDEX IF NOT EXISTS memories_persona ON persona_memories(persona_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS memories_author ON persona_memories(author_id, persona_id);
+
+CREATE TABLE IF NOT EXISTS meta (
+	key   TEXT PRIMARY KEY,
+	value TEXT NOT NULL
+);
 
 -- Durable lease queue. version is the fencing token, bumped on every claim.
 CREATE TABLE IF NOT EXISTS jobs (
@@ -94,4 +107,22 @@ CREATE TABLE IF NOT EXISTS jobs (
 );
 CREATE INDEX IF NOT EXISTS jobs_claim ON jobs(kind, state, next_run_at);
 CREATE INDEX IF NOT EXISTS jobs_lease ON jobs(state, lease_until);
+`
+
+// migrations upgrade databases created by earlier versions. "duplicate
+// column" errors are expected on fresh databases and ignored.
+var migrations = []string{
+	`ALTER TABLE personas ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE comments ADD COLUMN published_at INTEGER`,
+	`ALTER TABLE comments ADD COLUMN publish_attempts INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE comments ADD COLUMN next_publish_at INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE comments ADD COLUMN publish_lease_until INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE comments ADD COLUMN publish_failed INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE comments ADD COLUMN publish_error TEXT`,
+}
+
+// indexes that depend on migrated columns.
+const postMigrationSchema = `
+CREATE INDEX IF NOT EXISTS personas_updated ON personas(updated_at);
+CREATE INDEX IF NOT EXISTS comments_outbox ON comments(published_at, publish_failed, next_publish_at);
 `

@@ -70,6 +70,7 @@ func main() {
 	conc := flag.Int("concurrency", 512, "max in-flight requests")
 	drain := flag.Duration("drain-timeout", 3*time.Minute, "max wait for pipeline drain")
 	report := flag.String("report", "", "write markdown report to this file")
+	token := flag.String("token", os.Getenv("PM_API_TOKEN"), "bearer token for /v1/* (default $PM_API_TOKEN)")
 	runID := flag.String("run-id", strconv.FormatInt(time.Now().Unix(), 36), "idempotency key prefix")
 	flag.Parse()
 
@@ -83,7 +84,7 @@ func main() {
 
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.MaxIdleConnsPerHost = *conc
-	client := &http.Client{Transport: tr, Timeout: 10 * time.Second}
+	client := &http.Client{Transport: authTransport{base: tr, token: *token}, Timeout: 10 * time.Second}
 
 	before, err := fetchStats(ctx, client, *target)
 	if err != nil {
@@ -181,6 +182,19 @@ func main() {
 			fmt.Fprintln(os.Stderr, "write report:", err)
 		}
 	}
+}
+
+type authTransport struct {
+	base  http.RoundTripper
+	token string
+}
+
+func (a authTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if a.token != "" {
+		r = r.Clone(r.Context())
+		r.Header.Set("Authorization", "Bearer "+a.token)
+	}
+	return a.base.RoundTrip(r)
 }
 
 func parseStages(s string) ([]stage, error) {

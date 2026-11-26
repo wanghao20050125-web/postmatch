@@ -2,7 +2,10 @@
 // taxonomy. It has zero external dependencies on purpose.
 package domain
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // JobKind distinguishes post-level pipeline jobs from per-persona fan-out jobs.
 type JobKind string
@@ -111,6 +114,12 @@ type Persona struct {
 	Interests []string  `json:"interests"`
 	Style     string    `json:"style"`
 	Embedding []float32 `json:"-"`
+}
+
+// ProfileText is the text embedded to place a persona in the vector space.
+// Interests are repeated first because they carry most of the signal.
+func (p Persona) ProfileText() string {
+	return strings.Join(p.Interests, " ") + " " + strings.Join(p.Interests, " ") + " " + p.Style + " " + p.Bio
 }
 
 // Memory is a persona's historical interaction memory.

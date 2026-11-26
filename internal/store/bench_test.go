@@ -19,7 +19,7 @@ func BenchmarkInteractionReads(b *testing.B) {
 		b.Fatal(err)
 	}
 	defer s.Close()
-	if err := s.InsertPersonas(ctx, []domain.Persona{{ID: 1, OwnerID: 9, Name: "p", Interests: []string{"cat"}, Embedding: make([]float32, 128)}}); err != nil {
+	if err := s.UpsertPersonas(ctx, []domain.Persona{{ID: 1, OwnerID: 9, Name: "p", Interests: []string{"cat"}, Embedding: make([]float32, 128)}}); err != nil {
 		b.Fatal(err)
 	}
 	pid, _, err := s.InsertPost(ctx, domain.Post{IdempotencyKey: "b", AuthorID: 2, Text: "cat", Images: []string{"x"}})

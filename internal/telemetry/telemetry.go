@@ -32,6 +32,9 @@ type Metrics struct {
 	E2ELatency      prometheus.Histogram
 	Tokens          *prometheus.CounterVec // provider
 	Decisions       *prometheus.CounterVec // action, degraded
+	CommentReview   *prometheus.CounterVec // result=allowed|blocked|error
+	PublishTotal    *prometheus.CounterVec // result=ok|retry|failed
+	Purged          prometheus.Counter
 }
 
 // NewMetrics registers all collectors on a fresh registry.
@@ -68,7 +71,14 @@ func NewMetrics() *Metrics {
 			Name: "pm_tokens_total", Help: "Model tokens consumed."}, []string{"provider"}),
 		Decisions: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "pm_decisions_total", Help: "Persona decisions."}, []string{"action", "degraded"}),
+		CommentReview: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "pm_comment_review_total", Help: "Second-pass moderation of generated comments."}, []string{"result"}),
+		PublishTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "pm_publish_total", Help: "Outbox comment deliveries."}, []string{"result"}),
+		Purged: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "pm_jobs_purged_total", Help: "Finished jobs deleted by retention."}),
 	}
+	reg.MustRegister(m.CommentReview, m.PublishTotal, m.Purged)
 	reg.MustRegister(m.IngestTotal, m.JobsTotal, m.StageDuration, m.ProviderCalls, m.ProviderLatency,
 		m.BreakerState, m.InFlight, m.Backlog, m.Reaped, m.LeaseLost, m.E2ELatency, m.Tokens, m.Decisions)
 	return m

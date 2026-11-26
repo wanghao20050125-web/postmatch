@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math"
 	"net/url"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // database/sql driver registration
@@ -110,6 +111,16 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if _, err := w.ExecContext(ctx, schema); err != nil {
 		_ = s.Close() // already failing
 		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	for _, m := range migrations {
+		if _, err := w.ExecContext(ctx, m); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+			_ = s.Close() // already failing
+			return nil, fmt.Errorf("migrate %q: %w", m, err)
+		}
+	}
+	if _, err := w.ExecContext(ctx, postMigrationSchema); err != nil {
+		_ = s.Close() // already failing
+		return nil, fmt.Errorf("migrate indexes: %w", err)
 	}
 	if err := s.prepare(ctx); err != nil {
 		_ = s.Close() // already failing

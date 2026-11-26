@@ -62,6 +62,32 @@ func TestSearchExcludesOwner(t *testing.T) {
 	}
 }
 
+func TestUpsertAndRemove(t *testing.T) {
+	t.Parallel()
+	idx := NewIndex(2)
+	cat := Embed(map[string]float32{"cat": 1})
+	dog := Embed(map[string]float32{"dog": 1})
+	idx.Add(1, 10, cat)
+	idx.Add(2, 11, cat)
+	idx.Add(3, 12, cat)
+	idx.Add(1, 10, dog) // upsert: persona 1 changed interests
+	if idx.Len() != 3 {
+		t.Fatalf("upsert must not duplicate, len=%d", idx.Len())
+	}
+	hits, _ := idx.Search(context.Background(), dog, 1, -1) // error impossible with background ctx
+	if hits[0].ID != 1 {
+		t.Fatalf("upserted vector not used: %v", hits)
+	}
+	if !idx.Remove(1) || idx.Remove(1) {
+		t.Fatal("remove semantics")
+	}
+	idx.Add(5, 13, dog)                                    // same shard as 1/3: positions must stay consistent after swap-remove
+	hits, _ = idx.Search(context.Background(), dog, 1, -1) // error impossible with background ctx
+	if idx.Len() != 3 || hits[0].ID != 5 {
+		t.Fatalf("after remove: len=%d hits=%v", idx.Len(), hits)
+	}
+}
+
 func TestEmbedSemanticOverlap(t *testing.T) {
 	t.Parallel()
 	a := Embed(map[string]float32{"cat": 1, "pet": 1, "cute": 1})

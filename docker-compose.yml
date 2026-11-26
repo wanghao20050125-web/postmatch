@@ -6,7 +6,11 @@ services:
 
   server:
     build: .
+    # Defaults to the mock providers; set PM_LLM_* in .env to use real models.
     command: ["-addr", ":8080", "-db", "/data/postmatch.db", "-providers", "http://mockdeps:9090"]
+    env_file:
+      - path: .env
+        required: false
     ports: ["8080:8080"]
     volumes: ["data:/data"]
     depends_on: [mockdeps]

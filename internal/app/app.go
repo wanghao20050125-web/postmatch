@@ -9,7 +9,9 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/sync/semaphore"
@@ -20,6 +22,8 @@ import (
 	"github.com/wanghao20050125-web/postmatch/internal/pipeline"
 	"github.com/wanghao20050125-web/postmatch/internal/provider/httpapi"
 	"github.com/wanghao20050125-web/postmatch/internal/provider/mock"
+	"github.com/wanghao20050125-web/postmatch/internal/provider/openai"
+	"github.com/wanghao20050125-web/postmatch/internal/publish"
 	"github.com/wanghao20050125-web/postmatch/internal/resilience"
 	"github.com/wanghao20050125-web/postmatch/internal/seed"
 	"github.com/wanghao20050125-web/postmatch/internal/store"
@@ -33,25 +37,48 @@ var (
 	_ pipeline.Store        = (*store.Store)(nil)
 	_ api.Store             = (*store.Store)(nil)
 	_ worker.Queue          = (*store.Store)(nil)
+	_ publish.Outbox        = (*store.Store)(nil)
 	_ pipeline.Moderator    = (*httpapi.Client)(nil)
 	_ pipeline.Understander = (*httpapi.Client)(nil)
 	_ pipeline.Decider      = (*httpapi.Client)(nil)
 	_ pipeline.Decider      = (*mock.Suite)(nil)
+	_ Embedder              = (*mock.Suite)(nil)
+	_ Embedder              = (*httpapi.Client)(nil)
+	_ Embedder              = (*openai.Client)(nil)
+	_ pipeline.Decider      = (*openai.Client)(nil)
+	_ api.PersonaService    = (*App)(nil)
 )
+
+// Embedder embeds persona profiles into the same space as post understanding.
+type Embedder interface {
+	EmbedTexts(ctx context.Context, texts []string) ([][]float32, error)
+	EmbeddingModel() string
+}
 
 // DepConfig configures the guard around one external dependency.
 type DepConfig struct {
-	RPS      float64 // vendor quota model (requests/second)
+	RPS      float64 // vendor request quota (requests/second)
 	Burst    int
+	TPM      float64 // vendor token quota (tokens/minute), 0 = off
 	Bulkhead int64
 	Timeout  time.Duration
+}
+
+// LLMConfig selects a real OpenAI-compatible provider (empty BaseURL = mocks).
+type LLMConfig struct {
+	BaseURL     string
+	APIKey      string
+	ChatModel   string
+	VisionModel string
+	EmbedModel  string
 }
 
 // Config is the full runtime configuration.
 type Config struct {
 	Addr               string
 	DBPath             string
-	ProvidersURL       string // empty => embedded mocks
+	ProvidersURL       string // remote mockdeps; ignored when LLM.BaseURL is set
+	LLM                LLMConfig
 	WorkerID           string
 	PostWorkers        int
 	InteractionWorkers int
@@ -61,14 +88,25 @@ type Config struct {
 	DrainTimeout       time.Duration
 	MaxBacklog         int64
 	SeedPersonas       int
+	PersonaRefresh     time.Duration // pick up persona edits made via peers
+	JobRetention       time.Duration // delete finished jobs older than this (0 = keep)
+
+	APIToken    string
+	AdminToken  string
+	AuthorRPS   float64 // per-author ingest rate (0 = off)
+	AuthorBurst int
+
+	PublishURL   string // downstream comment service webhook
+	PublishToken string
 
 	Moderation DepConfig
 	Understand DepConfig
 	Decide     DepConfig
+	Publish    DepConfig
 	Breaker    resilience.BreakerConfig
 	Pipeline   pipeline.Config
 
-	// Embedded mock chaos (ignored when ProvidersURL is set).
+	// Embedded mock chaos (only when no remote provider is configured).
 	ModerationChaos mock.ChaosConfig
 	UnderstandChaos mock.ChaosConfig
 	DecideChaos     mock.ChaosConfig
@@ -81,9 +119,12 @@ func DefaultConfig() Config {
 		PostWorkers: 32, InteractionWorkers: 128,
 		Lease: 15 * time.Second, Poll: 500 * time.Millisecond, ReapInterval: 2 * time.Second,
 		DrainTimeout: 10 * time.Second, MaxBacklog: 50_000, SeedPersonas: 10_000,
+		PersonaRefresh: 10 * time.Second, JobRetention: 7 * 24 * time.Hour,
+		AuthorRPS: 1, AuthorBurst: 5,
 		Moderation: DepConfig{RPS: 2000, Burst: 200, Bulkhead: 32, Timeout: 2 * time.Second},
 		Understand: DepConfig{RPS: 1000, Burst: 100, Bulkhead: 32, Timeout: 5 * time.Second},
-		Decide:     DepConfig{RPS: 1000, Burst: 100, Bulkhead: 128, Timeout: 8 * time.Second},
+		Decide:     DepConfig{RPS: 1000, Burst: 100, TPM: 30_000_000, Bulkhead: 128, Timeout: 8 * time.Second},
+		Publish:    DepConfig{RPS: 1000, Burst: 100, Bulkhead: 32, Timeout: 5 * time.Second},
 		Breaker: resilience.BreakerConfig{
 			WindowSize: 50, MinRequests: 20, FailureRatio: 0.5,
 			OpenTimeout: 5 * time.Second, HalfOpenMaxCalls: 3,
@@ -101,20 +142,25 @@ func DefaultConfig() Config {
 
 // App is the assembled system.
 type App struct {
-	cfg      Config
-	log      *slog.Logger
-	Store    *store.Store
-	Metrics  *telemetry.Metrics
-	Mock     *mock.Suite // nil when using remote providers
-	postPool *worker.Pool
-	intPool  *worker.Pool
-	maint    *worker.Maintainer
-	breakers map[string]*resilience.Breaker
-	handler  http.Handler
-	ln       net.Listener
+	cfg       Config
+	log       *slog.Logger
+	Store     *store.Store
+	Metrics   *telemetry.Metrics
+	Mock      *mock.Suite // nil when using remote providers
+	embedder  Embedder
+	index     *vector.Index
+	watermark atomic.Int64 // persona updated_at already applied to the index
+	postPool  *worker.Pool
+	intPool   *worker.Pool
+	maint     *worker.Maintainer
+	publisher *publish.Publisher // nil when no sink configured
+	breakers  map[string]*resilience.Breaker
+	handler   http.Handler
+	ln        net.Listener
 }
 
-// New builds the App: opens DB, seeds personas, builds the vector index.
+// New builds the App: opens DB, picks providers, seeds/re-embeds personas,
+// builds the vector index and wires pools, publisher and HTTP API.
 func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 	st, err := store.Open(ctx, cfg.DBPath)
 	if err != nil {
@@ -122,35 +168,75 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 	}
 	a := &App{cfg: cfg, log: log, Store: st, Metrics: telemetry.NewMetrics(), breakers: map[string]*resilience.Breaker{}}
 
-	idx, err := a.loadIndex(ctx)
-	if err != nil {
+	var (
+		mod  pipeline.Moderator
+		und  pipeline.Understander
+		dec  pipeline.Decider
+		pv   func(ctx context.Context) (any, error)
+		sink publish.Sink
+	)
+	webhook := func(url string) publish.Sink {
+		return &publish.Webhook{URL: url, Token: cfg.PublishToken, HTTP: &http.Client{}}
+	}
+	switch {
+	case cfg.LLM.BaseURL != "":
+		c, err := openai.New(openai.Config{
+			BaseURL: cfg.LLM.BaseURL, APIKey: cfg.LLM.APIKey, ChatModel: cfg.LLM.ChatModel,
+			VisionModel: cfg.LLM.VisionModel, EmbedModel: cfg.LLM.EmbedModel,
+		})
+		if err != nil {
+			_ = st.Close() // already failing
+			return nil, err
+		}
+		mod, und, dec, a.embedder = c, c, c, c
+		log.Info("using OpenAI-compatible provider", "base_url", cfg.LLM.BaseURL, "chat_model", cfg.LLM.ChatModel, "embed_model", c.EmbeddingModel())
+	case cfg.ProvidersURL != "":
+		c := httpapi.NewClient(cfg.ProvidersURL)
+		mod, und, dec, a.embedder = c, c, c, c
+		pv = func(ctx context.Context) (any, error) { return c.Stats(ctx) }
+		sink = webhook(strings.TrimRight(cfg.ProvidersURL, "/") + "/v1/publish")
+	default:
+		a.Mock = mock.NewSuite(cfg.ModerationChaos, cfg.UnderstandChaos, cfg.DecideChaos)
+		mod, und, dec, a.embedder = a.Mock, a.Mock, a.Mock, a.Mock
+		pv = func(context.Context) (any, error) { return a.Mock.Counters.Snapshot(), nil }
+		sink = publish.SinkFunc(func(ctx context.Context, c store.OutboxComment) error {
+			_, err := a.Mock.Publish(ctx, mock.PublishRequest{
+				IdempotencyKey: c.IdempotencyKey(), PostID: c.PostID, PersonaID: c.PersonaID, Content: c.Content,
+			})
+			return err
+		})
+	}
+	if cfg.PublishURL != "" {
+		sink = webhook(cfg.PublishURL)
+	}
+
+	if err := a.loadIndex(ctx); err != nil {
 		_ = st.Close() // already failing
 		return nil, err
 	}
 
-	var (
-		mod pipeline.Moderator
-		und pipeline.Understander
-		dec pipeline.Decider
-		pv  func(ctx context.Context) (any, error)
-	)
-	if cfg.ProvidersURL != "" {
-		c := httpapi.NewClient(cfg.ProvidersURL)
-		mod, und, dec = c, c, c
-		pv = func(ctx context.Context) (any, error) { return c.Stats(ctx) }
+	if sink != nil {
+		a.publisher = (&publish.Publisher{
+			Store: st, Sink: sink, Guard: a.guard("publish", cfg.Publish),
+			Batch: 100, Concurrency: 16, Lease: 30 * time.Second, Interval: time.Second, MaxAttempts: 10,
+			Metrics: a.Metrics, Log: log,
+		}).Init()
 	} else {
-		a.Mock = mock.NewSuite(cfg.ModerationChaos, cfg.UnderstandChaos, cfg.DecideChaos)
-		mod, und, dec = a.Mock, a.Mock, a.Mock
-		pv = func(context.Context) (any, error) { return a.Mock.Counters.Snapshot(), nil }
+		log.Warn("no comment sink configured (-publish-url): comments are stored but not delivered")
 	}
 
 	pl := pipeline.New(cfg.Pipeline, pipeline.Deps{
-		Store: st, Index: idx, Moderator: mod, Understand: und, Decider: dec,
+		Store: st, Index: a.index, Moderator: mod, Understand: und, Decider: dec,
 		ModGuard: a.guard("moderation", cfg.Moderation),
 		UndGuard: a.guard("understand", cfg.Understand),
 		DecGuard: a.guard("decide", cfg.Decide),
 		Metrics:  a.Metrics, Log: log,
 		OnFanOut: func() { a.intPool.Notify() },
+		OnComment: func() {
+			if a.publisher != nil {
+				a.publisher.Notify()
+			}
+		},
 	})
 
 	a.postPool = worker.NewPool(worker.PoolConfig{
@@ -167,34 +253,140 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*App, error) {
 
 	srv := &api.Server{
 		Store: st, Metrics: a.Metrics, Log: log, Backlog: a.maint.BacklogValue, MaxBacklog: cfg.MaxBacklog,
-		OnIngest: a.postPool.Notify, Mock: a.Mock, Providers: pv, Breakers: a.breakerStates,
+		OnIngest: a.postPool.Notify, Mock: a.Mock, Providers: pv, Breakers: a.breakerStates, Personas: a,
+		APIToken: cfg.APIToken, AdminToken: cfg.AdminToken,
+	}
+	if cfg.AuthorRPS > 0 {
+		srv.AuthorLimit = api.NewKeyedLimiter(cfg.AuthorRPS, cfg.AuthorBurst, 200_000)
 	}
 	a.handler = srv.Handler()
 	return a, nil
 }
 
-func (a *App) loadIndex(ctx context.Context) (*vector.Index, error) {
+const metaEmbeddingModel = "embedding_model"
+
+// loadIndex seeds personas on an empty DB, re-embeds every persona if the
+// embedding model changed (vectors from different models are not comparable),
+// then loads the in-memory index.
+func (a *App) loadIndex(ctx context.Context) error {
 	n, err := a.Store.CountPersonas(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("count personas: %w", err)
+		return fmt.Errorf("count personas: %w", err)
 	}
+	model := a.embedder.EmbeddingModel()
 	if n == 0 && a.cfg.SeedPersonas > 0 {
 		start := time.Now()
-		ps := seed.Personas(a.cfg.SeedPersonas, 42)
-		for i := 0; i < len(ps); i += 5000 {
-			if err := a.Store.InsertPersonas(ctx, ps[i:min(i+5000, len(ps))]); err != nil {
-				return nil, fmt.Errorf("seed personas: %w", err)
-			}
+		if err := a.embedAndSave(ctx, seed.Personas(a.cfg.SeedPersonas, 42)); err != nil {
+			return fmt.Errorf("seed personas: %w", err)
 		}
-		a.log.Info("seeded personas", "count", len(ps), "took", time.Since(start))
+		a.log.Info("seeded personas", "count", a.cfg.SeedPersonas, "model", model, "took", time.Since(start))
+	} else if stored, err := a.Store.GetMeta(ctx, metaEmbeddingModel); err != nil {
+		return err
+	} else if n > 0 && stored != model {
+		start := time.Now()
+		a.log.Warn("embedding model changed; re-embedding all personas", "from", stored, "to", model, "personas", n)
+		var all []domain.Persona
+		if err := a.Store.ForEachPersona(ctx, func(p domain.Persona) { all = append(all, p) }); err != nil {
+			return err
+		}
+		if err := a.embedAndSave(ctx, all); err != nil {
+			return fmt.Errorf("re-embed personas: %w", err)
+		}
+		a.log.Info("re-embedded personas", "count", len(all), "took", time.Since(start))
 	}
-	idx := vector.NewIndex(0)
+	if err := a.Store.SetMeta(ctx, metaEmbeddingModel, model); err != nil {
+		return err
+	}
+
+	a.index = vector.NewIndex(0)
 	start := time.Now()
-	if err := a.Store.ForEachPersona(ctx, func(p domain.Persona) { idx.Add(p.ID, p.OwnerID, p.Embedding) }); err != nil {
-		return nil, err
+	wm, err := a.Store.MaxPersonaUpdate(ctx)
+	if err != nil {
+		return err
 	}
-	a.log.Info("vector index loaded", "personas", idx.Len(), "took", time.Since(start))
-	return idx, nil
+	if err := a.Store.ForEachPersona(ctx, func(p domain.Persona) { a.index.Add(p.ID, p.OwnerID, p.Embedding) }); err != nil {
+		return err
+	}
+	a.watermark.Store(wm)
+	a.log.Info("vector index loaded", "personas", a.index.Len(), "took", time.Since(start))
+	return nil
+}
+
+func (a *App) embedAndSave(ctx context.Context, ps []domain.Persona) error {
+	const batch = 256
+	for i := 0; i < len(ps); i += batch {
+		chunk := ps[i:min(i+batch, len(ps))]
+		texts := make([]string, len(chunk))
+		for j, p := range chunk {
+			texts[j] = p.ProfileText()
+		}
+		vecs, err := a.embedder.EmbedTexts(ctx, texts)
+		if err != nil {
+			return err
+		}
+		if len(vecs) != len(chunk) {
+			return fmt.Errorf("embedder returned %d vectors for %d texts", len(vecs), len(chunk))
+		}
+		for j := range chunk {
+			chunk[j].Embedding = vecs[j]
+		}
+		if err := a.Store.UpsertPersonas(ctx, chunk); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// UpsertPersona embeds, persists and indexes a persona (PUT /v1/personas/{id}).
+// Peer instances pick the change up via refreshPersonas.
+func (a *App) UpsertPersona(ctx context.Context, p domain.Persona) (domain.Persona, error) {
+	if err := a.embedAndSave(ctx, []domain.Persona{p}); err != nil {
+		return p, err
+	}
+	saved, err := a.Store.GetPersona(ctx, p.ID)
+	if err != nil {
+		return p, err
+	}
+	a.index.Add(saved.ID, saved.OwnerID, saved.Embedding)
+	return saved, nil
+}
+
+func (a *App) refreshPersonas(ctx context.Context) {
+	wm, err := a.Store.PersonasUpdatedSince(ctx, a.watermark.Load(), func(p domain.Persona) {
+		a.index.Add(p.ID, p.OwnerID, p.Embedding)
+	})
+	if err != nil {
+		if ctx.Err() == nil {
+			a.log.Error("persona refresh failed", "err", err)
+		}
+		return
+	}
+	a.watermark.Store(wm)
+}
+
+func (a *App) purgeJobs(ctx context.Context) {
+	n, err := a.Store.PurgeDoneJobs(ctx, a.cfg.JobRetention, 5000)
+	if err != nil && ctx.Err() == nil {
+		a.log.Error("job retention purge failed", "err", err)
+	}
+	if n > 0 {
+		a.Metrics.Purged.Add(float64(n))
+		a.log.Info("purged finished jobs", "count", n, "older_than", a.cfg.JobRetention)
+	}
+}
+
+// every runs fn immediately and then every d until ctx is done.
+func every(ctx context.Context, d time.Duration, fn func(context.Context)) {
+	t := time.NewTicker(d)
+	defer t.Stop()
+	for {
+		fn(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
 }
 
 func (a *App) guard(name string, dc DepConfig) *resilience.Guard {
@@ -220,6 +412,10 @@ func (a *App) guard(name string, dc DepConfig) *resilience.Guard {
 	}
 	if dc.RPS > 0 {
 		g.Limiter = rate.NewLimiter(rate.Limit(dc.RPS), max(dc.Burst, 1))
+	}
+	if dc.TPM > 0 {
+		perSec := dc.TPM / 60
+		g.TokenLimiter = rate.NewLimiter(rate.Limit(perSec), max(int(perSec), 8192))
 	}
 	if dc.Bulkhead > 0 {
 		g.Bulkhead = semaphore.NewWeighted(dc.Bulkhead)
@@ -273,6 +469,13 @@ func (a *App) Run(ctx context.Context) error {
 	maintCtx, cancelMaint := context.WithCancel(context.WithoutCancel(ctx))
 	defer cancelMaint()
 	wg.Go(func() { a.maint.Run(maintCtx) })
+	wg.Go(func() { every(maintCtx, a.cfg.PersonaRefresh, a.refreshPersonas) })
+	if a.cfg.JobRetention > 0 {
+		wg.Go(func() { every(maintCtx, time.Hour, a.purgeJobs) })
+	}
+	if a.publisher != nil {
+		wg.Go(func() { a.publisher.Run(maintCtx) })
+	}
 
 	runCtx, stopClaiming := context.WithCancel(ctx)
 	defer stopClaiming()

@@ -1,0 +1,53 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+      - name: vet
+        run: |
+          go vet ./...
+          go vet -tags chaos ./...
+      - name: unit + integration (race, goleak)
+        run: go test -race -count=1 ./...
+      - name: real-process SIGKILL chaos test
+        run: go test -tags chaos -count=1 -v ./test/chaos/
+      - name: benchmarks (smoke)
+        run: go test -run '^$' -bench . -benchtime 200ms ./internal/vector/ ./internal/resilience/
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: build image
+        run: docker build -t postmatch:ci .
+      - name: smoke test container
+        run: |
+          docker run -d --name pm -p 8080:8080 postmatch:ci -addr :8080 -db /data/pm.db -personas 500
+          for i in $(seq 1 60); do curl -sf localhost:8080/readyz && break; sleep 1; done
+          curl -sf -X POST localhost:8080/v1/posts -H 'Content-Type: application/json' \
+            -d '{"idempotency_key":"ci-1","author_id":1,"text":"my cat","images":["https://img.mock/cat/1.jpg"]}'
+          for i in $(seq 1 30); do
+            s=$(curl -sf localhost:8080/v1/posts/1 | grep -o '"status":"[a-z_]*"' | head -1)
+            echo "$s"; [ "$s" = '"status":"done"' ] && break; sleep 1
+          done
+          [ "$s" = '"status":"done"' ] || (docker logs pm; exit 1)
+          docker stop -t 15 pm
+          test "$(docker inspect -f '{{.State.ExitCode}}' pm)" = 0 || (docker logs pm; exit 1)

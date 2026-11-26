@@ -1,5 +1,5 @@
-goroutine profile: total 11
-2 @ 0x104ef0edc 0x104ecf6bc 0x1051f9e44 0x104ef8a44
-#	0x1051f9e43	database/sql.(*DB).connectionOpener+0x83	/opt/homebrew/Cellar/go/1.26.2/libexec/src/database/sql/sql.go:1261
+goroutine profile: total 14
+2 @ 0x104f4cedc 0x104f2b6bc 0x105256c64 0x104f54a44
+#	0x105256c63	database/sql.(*DB).connectionOpener+0x83	/opt/homebrew/Cellar/go/1.26.2/libexec/src/database/sql/sql.go:1261
 
-1 @ 0x104eb17fc 0x104eefc94 0x105108584 0x1051083b0 0x105105bb4 0x10511a904 0x10511b174 0x1050b9de8 0x1050bb770 0x1050d5920 0x1050b865c 0x104ef8a44
+1 @ 0x104f0d7fc 0x104f4bc94 0x105164904 0x105164730 0x105161f34 0x105176c84 0x1051774f4 0x10542ef64 0x105115ff8 0x105117980 0x105131b30 0x10511486c 0x104f54a44
