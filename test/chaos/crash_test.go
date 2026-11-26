@@ -27,8 +27,8 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/example/postmatch/internal/provider/httpapi"
-	"github.com/example/postmatch/internal/seed"
+	"github.com/wanghao20050125-web/postmatch/internal/provider/httpapi"
+	"github.com/wanghao20050125-web/postmatch/internal/seed"
 )
 
 const numPosts = 100

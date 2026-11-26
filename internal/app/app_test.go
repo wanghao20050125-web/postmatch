@@ -17,10 +17,10 @@ import (
 
 	"go.uber.org/goleak"
 
-	"github.com/example/postmatch/internal/domain"
-	"github.com/example/postmatch/internal/provider/mock"
-	"github.com/example/postmatch/internal/seed"
-	"github.com/example/postmatch/internal/store"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/provider/mock"
+	"github.com/wanghao20050125-web/postmatch/internal/seed"
+	"github.com/wanghao20050125-web/postmatch/internal/store"
 )
 
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }

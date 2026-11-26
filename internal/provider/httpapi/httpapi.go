@@ -13,8 +13,8 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/example/postmatch/internal/domain"
-	"github.com/example/postmatch/internal/provider/mock"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/provider/mock"
 )
 
 // ChaosDTO is the wire format for chaos configuration.

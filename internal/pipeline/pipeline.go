@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/postmatch/internal/domain"
-	"github.com/example/postmatch/internal/resilience"
-	"github.com/example/postmatch/internal/telemetry"
-	"github.com/example/postmatch/internal/vector"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/resilience"
+	"github.com/wanghao20050125-web/postmatch/internal/telemetry"
+	"github.com/wanghao20050125-web/postmatch/internal/vector"
 )
 
 // Store is the persistence the pipeline needs (consumer-side interface).

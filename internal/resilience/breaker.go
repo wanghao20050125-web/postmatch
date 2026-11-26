@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/example/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
 )
 
 // State is a circuit breaker state.

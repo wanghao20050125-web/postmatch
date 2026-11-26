@@ -15,9 +15,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/example/postmatch/internal/domain"
-	"github.com/example/postmatch/internal/resilience"
-	"github.com/example/postmatch/internal/vector"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/resilience"
+	"github.com/wanghao20050125-web/postmatch/internal/vector"
 )
 
 // ChaosConfig controls fault injection. Swapped atomically (copy-on-write).

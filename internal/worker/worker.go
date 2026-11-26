@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/example/postmatch/internal/domain"
-	"github.com/example/postmatch/internal/telemetry"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/telemetry"
 )
 
 // Queue is the lease-queue subset a pool needs.

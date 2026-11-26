@@ -22,8 +22,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/example/postmatch/internal/resilience"
-	"github.com/example/postmatch/internal/seed"
+	"github.com/wanghao20050125-web/postmatch/internal/resilience"
+	"github.com/wanghao20050125-web/postmatch/internal/seed"
 )
 
 type stage struct {

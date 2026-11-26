@@ -11,8 +11,8 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/example/postmatch/internal/app"
-	"github.com/example/postmatch/internal/telemetry"
+	"github.com/wanghao20050125-web/postmatch/internal/app"
+	"github.com/wanghao20050125-web/postmatch/internal/telemetry"
 )
 
 func main() {

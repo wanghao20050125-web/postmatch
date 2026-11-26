@@ -11,7 +11,7 @@ import (
 	"go.uber.org/goleak"
 	"golang.org/x/sync/semaphore"
 
-	"github.com/example/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
 )
 
 func TestMain(m *testing.M) { goleak.VerifyTestMain(m) }

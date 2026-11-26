@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
 )
 
 // BenchmarkInteractionReads measures the read fan-in executed by every persona

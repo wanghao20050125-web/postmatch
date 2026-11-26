@@ -6,9 +6,9 @@ import (
 	"math/rand/v2"
 	"strings"
 
-	"github.com/example/postmatch/internal/domain"
-	"github.com/example/postmatch/internal/provider/mock"
-	"github.com/example/postmatch/internal/vector"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/provider/mock"
+	"github.com/wanghao20050125-web/postmatch/internal/vector"
 )
 
 // Personas generates n personas; persona i belongs to user i (1-based).

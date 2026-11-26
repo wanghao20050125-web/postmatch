@@ -10,8 +10,8 @@ BenchmarkSearch/heap_sharded/n=100000-14        	     936	   1307238 ns/op	   11
 BenchmarkSearch/naive_sort/n=100000-14          	      66	  17778987 ns/op	 8942832 B/op	      29 allocs/op
 BenchmarkSearch/naive_sort/n=100000-14          	      67	  17484337 ns/op	 8942833 B/op	      29 allocs/op
 BenchmarkSearch/naive_sort/n=100000-14          	      68	  17485866 ns/op	 8942832 B/op	      29 allocs/op
-ok  	github.com/example/postmatch/internal/vector	15.867s
+ok  	github.com/wanghao20050125-web/postmatch/internal/vector	15.867s
 BenchmarkBreakerAllow-14    	 3485836	       344.8 ns/op	      48 B/op	       2 allocs/op
 BenchmarkBreakerAllow-14    	 3494582	       347.2 ns/op	      48 B/op	       2 allocs/op
 BenchmarkBreakerAllow-14    	 3421501	       341.8 ns/op	      48 B/op	       2 allocs/op
-ok  	github.com/example/postmatch/internal/resilience	5.119s
+ok  	github.com/wanghao20050125-web/postmatch/internal/resilience	5.119s

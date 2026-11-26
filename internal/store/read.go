@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
 )
 
 // GetPost loads a post.

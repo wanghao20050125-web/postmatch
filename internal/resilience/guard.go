@@ -9,7 +9,7 @@ import (
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 
-	"github.com/example/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
 )
 
 // Guard protects calls to one external dependency with, in order:

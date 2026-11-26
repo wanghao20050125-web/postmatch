@@ -19,7 +19,7 @@ import (
 
 	_ "modernc.org/sqlite" // database/sql driver registration
 
-	"github.com/example/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
 )
 
 // Store is the SQLite-backed persistence layer.

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
 )
 
 func newStore(t *testing.T) *Store {

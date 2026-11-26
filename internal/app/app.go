@@ -15,17 +15,17 @@ import (
 	"golang.org/x/sync/semaphore"
 	"golang.org/x/time/rate"
 
-	"github.com/example/postmatch/internal/api"
-	"github.com/example/postmatch/internal/domain"
-	"github.com/example/postmatch/internal/pipeline"
-	"github.com/example/postmatch/internal/provider/httpapi"
-	"github.com/example/postmatch/internal/provider/mock"
-	"github.com/example/postmatch/internal/resilience"
-	"github.com/example/postmatch/internal/seed"
-	"github.com/example/postmatch/internal/store"
-	"github.com/example/postmatch/internal/telemetry"
-	"github.com/example/postmatch/internal/vector"
-	"github.com/example/postmatch/internal/worker"
+	"github.com/wanghao20050125-web/postmatch/internal/api"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/pipeline"
+	"github.com/wanghao20050125-web/postmatch/internal/provider/httpapi"
+	"github.com/wanghao20050125-web/postmatch/internal/provider/mock"
+	"github.com/wanghao20050125-web/postmatch/internal/resilience"
+	"github.com/wanghao20050125-web/postmatch/internal/seed"
+	"github.com/wanghao20050125-web/postmatch/internal/store"
+	"github.com/wanghao20050125-web/postmatch/internal/telemetry"
+	"github.com/wanghao20050125-web/postmatch/internal/vector"
+	"github.com/wanghao20050125-web/postmatch/internal/worker"
 )
 
 // Compile-time checks that concrete types satisfy consumer-side interfaces.

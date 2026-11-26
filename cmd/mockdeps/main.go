@@ -16,9 +16,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/example/postmatch/internal/app"
-	"github.com/example/postmatch/internal/provider/httpapi"
-	"github.com/example/postmatch/internal/provider/mock"
+	"github.com/wanghao20050125-web/postmatch/internal/app"
+	"github.com/wanghao20050125-web/postmatch/internal/provider/httpapi"
+	"github.com/wanghao20050125-web/postmatch/internal/provider/mock"
 )
 
 func main() {

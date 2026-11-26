@@ -2,7 +2,7 @@ go: downloading golang.org/x/perf v0.0.0-20261117185222-4febdb082b2c
 go: downloading github.com/aclements/go-moremath v0.0.0-20210112150236-f10218a38794
 goos: darwin
 goarch: arm64
-pkg: github.com/example/postmatch/internal/store
+pkg: github.com/wanghao20050125-web/postmatch/internal/store
 cpu: Apple M4 Pro
                     │ docs/bench/store_before.txt │     docs/bench/store_after.txt      │
                     │           sec/op            │    sec/op     vs base               │

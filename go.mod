@@ -1,4 +1,4 @@
-module github.com/example/postmatch
+module github.com/wanghao20050125-web/postmatch
 
 go 1.26.2
 

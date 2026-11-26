@@ -14,11 +14,11 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
-	"github.com/example/postmatch/internal/domain"
-	"github.com/example/postmatch/internal/provider/httpapi"
-	"github.com/example/postmatch/internal/provider/mock"
-	"github.com/example/postmatch/internal/store"
-	"github.com/example/postmatch/internal/telemetry"
+	"github.com/wanghao20050125-web/postmatch/internal/domain"
+	"github.com/wanghao20050125-web/postmatch/internal/provider/httpapi"
+	"github.com/wanghao20050125-web/postmatch/internal/provider/mock"
+	"github.com/wanghao20050125-web/postmatch/internal/store"
+	"github.com/wanghao20050125-web/postmatch/internal/telemetry"
 )
 
 // Store is what the API needs from persistence.
