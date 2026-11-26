@@ -1,0 +1,17 @@
+BenchmarkSearch/heap_sharded/n=10000-14         	    8594	    131249 ns/op	   11705 B/op	      49 allocs/op
+BenchmarkSearch/heap_sharded/n=10000-14         	    9134	    131114 ns/op	   11664 B/op	      49 allocs/op
+BenchmarkSearch/heap_sharded/n=10000-14         	    9225	    130981 ns/op	   11664 B/op	      49 allocs/op
+BenchmarkSearch/naive_sort/n=10000-14           	     831	   1389563 ns/op	  685296 B/op	      19 allocs/op
+BenchmarkSearch/naive_sort/n=10000-14           	     858	   1360446 ns/op	  685296 B/op	      19 allocs/op
+BenchmarkSearch/naive_sort/n=10000-14           	     884	   1364927 ns/op	  685296 B/op	      19 allocs/op
+BenchmarkSearch/heap_sharded/n=100000-14        	    1796	   1211692 ns/op	   11666 B/op	      49 allocs/op
+BenchmarkSearch/heap_sharded/n=100000-14        	     927	   1298580 ns/op	   11664 B/op	      49 allocs/op
+BenchmarkSearch/heap_sharded/n=100000-14        	     936	   1307238 ns/op	   11664 B/op	      49 allocs/op
+BenchmarkSearch/naive_sort/n=100000-14          	      66	  17778987 ns/op	 8942832 B/op	      29 allocs/op
+BenchmarkSearch/naive_sort/n=100000-14          	      67	  17484337 ns/op	 8942833 B/op	      29 allocs/op
+BenchmarkSearch/naive_sort/n=100000-14          	      68	  17485866 ns/op	 8942832 B/op	      29 allocs/op
+ok  	github.com/example/postmatch/internal/vector	15.867s
+BenchmarkBreakerAllow-14    	 3485836	       344.8 ns/op	      48 B/op	       2 allocs/op
+BenchmarkBreakerAllow-14    	 3494582	       347.2 ns/op	      48 B/op	       2 allocs/op
+BenchmarkBreakerAllow-14    	 3421501	       341.8 ns/op	      48 B/op	       2 allocs/op
+ok  	github.com/example/postmatch/internal/resilience	5.119s

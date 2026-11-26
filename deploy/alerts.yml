@@ -1,0 +1,44 @@
+groups:
+  - name: postmatch
+    rules:
+      - alert: CircuitBreakerOpen
+        expr: max by (provider) (pm_breaker_state) == 1
+        for: 1m
+        labels: {severity: page}
+        annotations:
+          summary: "Breaker for {{ $labels.provider }} open > 1m (dependency outage, jobs are being delayed/degraded)"
+
+      - alert: QueueBacklogGrowing
+        expr: deriv(pm_queue_backlog[5m]) > 5 and pm_queue_backlog > 5000
+        for: 10m
+        labels: {severity: page}
+        annotations:
+          summary: "Backlog growing for 10m: consumers slower than ingest (scale workers or raise vendor quota)"
+
+      - alert: DeadLetterRate
+        expr: sum(rate(pm_jobs_total{result="dead"}[5m])) > 0.1
+        for: 5m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Jobs are being dead-lettered; inspect jobs WHERE state='dead'"
+
+      - alert: E2ELatencySLO
+        expr: histogram_quantile(0.95, sum(rate(pm_post_e2e_seconds_bucket[10m])) by (le)) > 30
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "P95 post→interaction latency above 30s SLO"
+
+      - alert: ZombieWorkers
+        expr: rate(pm_lease_lost_total[5m]) > 1
+        for: 10m
+        labels: {severity: ticket}
+        annotations:
+          summary: "Frequent fenced write-backs: leases too short vs. stage latency, or GC/CPU stalls"
+
+      - alert: IngestThrottling
+        expr: sum(rate(pm_ingest_total{result="throttled"}[5m])) / sum(rate(pm_ingest_total[5m])) > 0.05
+        for: 5m
+        labels: {severity: page}
+        annotations:
+          summary: ">5% of posts rejected with 429 by backlog load-shedding"

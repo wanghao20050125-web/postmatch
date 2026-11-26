@@ -1,0 +1,12 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/example/postmatch/internal/store
+cpu: Apple M4 Pro
+BenchmarkInteractionReads-14    	   46935	     25286 ns/op	    9574 B/op	     196 allocs/op
+BenchmarkInteractionReads-14    	   46753	     25494 ns/op	    9573 B/op	     196 allocs/op
+BenchmarkInteractionReads-14    	   46696	     25454 ns/op	    9573 B/op	     196 allocs/op
+BenchmarkInteractionReads-14    	   45994	     25522 ns/op	    9573 B/op	     196 allocs/op
+BenchmarkInteractionReads-14    	   45626	     28003 ns/op	    9573 B/op	     196 allocs/op
+BenchmarkInteractionReads-14    	   44992	     27993 ns/op	    9573 B/op	     196 allocs/op
+PASS
+ok  	github.com/example/postmatch/internal/store	9.828s

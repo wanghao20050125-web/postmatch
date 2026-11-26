@@ -1,0 +1,17 @@
+go: downloading golang.org/x/perf v0.0.0-20261117185222-4febdb082b2c
+go: downloading github.com/aclements/go-moremath v0.0.0-20210112150236-f10218a38794
+goos: darwin
+goarch: arm64
+pkg: github.com/example/postmatch/internal/store
+cpu: Apple M4 Pro
+                    │ docs/bench/store_before.txt │     docs/bench/store_after.txt      │
+                    │           sec/op            │    sec/op     vs base               │
+InteractionReads-14                  25.51µ ± 10%   19.46µ ± 21%  -23.71% (p=0.002 n=6)
+
+                    │ docs/bench/store_before.txt │     docs/bench/store_after.txt     │
+                    │            B/op             │     B/op      vs base              │
+InteractionReads-14                  9.349Ki ± 0%   9.518Ki ± 0%  +1.81% (p=0.002 n=6)
+
+                    │ docs/bench/store_before.txt │    docs/bench/store_after.txt    │
+                    │          allocs/op          │ allocs/op   vs base              │
+InteractionReads-14                    196.0 ± 0%   204.0 ± 0%  +4.08% (p=0.002 n=6)

@@ -1,0 +1,24 @@
+services:
+  mockdeps:
+    build: .
+    entrypoint: ["/usr/local/bin/mockdeps", "-addr", ":9090"]
+    ports: ["9090:9090"]
+
+  server:
+    build: .
+    command: ["-addr", ":8080", "-db", "/data/postmatch.db", "-providers", "http://mockdeps:9090"]
+    ports: ["8080:8080"]
+    volumes: ["data:/data"]
+    depends_on: [mockdeps]
+    stop_grace_period: 20s   # > drain-timeout so SIGTERM drains cleanly
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports: ["9091:9090"]
+    depends_on: [server]
+
+volumes:
+  data:
